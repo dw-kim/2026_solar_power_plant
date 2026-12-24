@@ -6,7 +6,7 @@ import { fmt, lineChart } from './chart';
 
 /** 내부 구조 보기 버튼 (main에서 data-eq를 받아 뷰어를 연다) */
 const inside = (items: [string, string][]) => sec('상세·내부 보기', `<div class="open-eq">${items.map(([e, n]) => `<button data-eq="${e}">${n}</button>`).join('')}</div>`);
-export const LEVELS = ['전남', '발전소', '단지', '설비', '모듈'] as const;
+export const LEVELS = ['전남·전북', '발전소', '단지', '설비', '모듈'] as const;
 export interface Sel { block: Block; table: number }
 export interface Ctx { level: number; t: number; layouts: Layout[]; cur: Layout; block: Block; sel: Sel | null; osm: { n: number; km2: number } }
 
@@ -42,13 +42,13 @@ function region(c: Ctx) {
   const st = c.layouts.map((l) => ({ l, s: stateAt(l, c.t), d: daySeries(l, c.t) }));
   const now = st.reduce((a, x) => a + x.s.acMW, 0), cap = st.reduce((a, x) => a + x.l.plant.capacityMW, 0), mwh = st.reduce((a, x) => a + sample(x.d, 'mwh', c.t), 0);
   const tot = st[0].d.t.map((_, i) => st.reduce((a, x) => a + x.d.ac[i], 0));
-  return hero('대상 발전소 5곳 현재 출력', fmt(now), 'MW', `설비용량 ${fmt(cap, 0)} MW의 ${fmt((now / cap) * 100, 0)} %, 오늘 누적 ${fmt(mwh, 0)} MWh`)
+  return hero(`대상 발전소 ${c.layouts.length}곳 현재 출력`, fmt(now), 'MW', `설비용량 ${fmt(cap, 0)} MW의 ${fmt((now / cap) * 100, 0)} %, 오늘 누적 ${fmt(mwh, 0)} MWh`)
     + sec('발전소별 이용률', `<ul class="rank">${st.sort((a, b) => b.s.acMW / b.l.plant.capacityMW - a.s.acMW / a.l.plant.capacityMW).map(({ l, s }) => {
       const p = (s.acMW / l.plant.capacityMW) * 100;
       return `<li><button data-go="${l.plant.id}"><span>${l.plant.name}</span><b>${fmt(s.acMW)} MW</b><i class="bar"><i style="width:${Math.max(0, p)}%"></i></i><small>${l.plant.region.split(' ')[0]}, ${l.plant.type}</small><small>${fmt(p, 0)} %</small></button></li>`;
     }).join('')}</ul>`, EST)
     + sec('합산 출력 예측 (MW)', lineChart({ t: st[0].d.t, series: [{ name: '합산 출력', color: C.a, v: tot, area: true }], now: c.t, unit: 'MW', label: `${ymd(c.t)} 합산 출력 예측` }), wxNote(st[0].s))
-    + sec('태양광 부지 분포', `<p>OpenStreetMap에 등록된 전남 태양광 부지는 ${c.osm.n.toLocaleString()}곳, 면적 합계 ${fmt(c.osm.km2)} km²입니다. 지도에서 노란색으로 표시됩니다.</p>`);
+    + sec('태양광 부지 분포', `<p>OpenStreetMap에 등록된 전남·전북 태양광 부지는 ${c.osm.n.toLocaleString()}곳, 면적 합계 ${fmt(c.osm.km2)} km²입니다. 지도에서 노란색으로 표시됩니다.</p>`);
 }
 
 function plant(c: Ctx) {

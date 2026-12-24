@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { P2 } from '../layout';
 
-/** 흐름 표현 색: 전력은 청록빛, ESS 직류는 호박색, 통신은 보라색 */
-export const FLOW = { power: '#27b4ff', dc: '#ff9a3a', data: '#8f6bff' };
+/** 흐름 표현 색: 전력은 청록빛, 154 kV 송전선로는 연두색, ESS 직류는 호박색, 통신은 보라색 */
+export const FLOW = { power: '#27b4ff', line: '#4dff6a', dc: '#ff9a3a', data: '#8f6bff' };
 
 type Look = 'fiber' | 'wave' | 'data';
 const NOISE = 'float hash(float n){ return fract(sin(n*127.1+11.7)*43758.5453); }';
@@ -122,14 +122,14 @@ export class WireFlow {
       ...GLOW, uniforms: this.u,
       // 폭은 카메라 거리에 비례시켜 멀리서도 같은 굵기로 보인다
       vertexShader: `attribute vec3 aTan; attribute float aPh; uniform float uPx; varying vec2 vU; varying float vP,vW;
-        void main(){ vU=uv; vP=aPh; vec3 e=cameraPosition-position; float d=length(e); vec3 s=cross(aTan,e/d); s/=max(length(s),.05); vW=max(.3,d*uPx);
-          gl_Position=projectionMatrix*viewMatrix*vec4(position+s*uv.y*vW,1.); }`,
+        void main(){ vU=uv; vP=aPh; vec3 wp=(modelMatrix*vec4(position,1.)).xyz,e=cameraPosition-wp; float d=length(e); vec3 s=cross(aTan,e/d); s/=max(length(s),.05); vW=max(.3,d*uPx);
+          gl_Position=projectionMatrix*viewMatrix*vec4(wp+s*uv.y*vW,1.); }`,
       fragmentShader: `uniform float uTime,uLevel; uniform vec3 uColor; varying vec2 vU; varying float vP,vW; ${NOISE}
         void main(){ float v=vU.y,av=abs(v),px=fwidth(v),halo=pow(1.-av,3.); vec3 g=uColor*(halo*.12+smoothstep(.09+px,.02,av)*.4);
           for(int i=0;i<3;i++){ float k=float(i),P=150.*(1.+.27*k),f=fract(vU.x/P-uTime*(.4+.07*k)+vP+k*.37+hash(k+vP*9.)*.4),tail=pow(f,7.);
             float c=.42*sin(vU.x*.16-uTime*2.2+k*2.094+vP*6.28)*smoothstep(1.,.75,f),l=smoothstep(.09+px,.02,abs(v-c));
             float dx=(1.-f)*P-vW*1.2,q=exp(-(dx*dx*.5+pow((v-c)*vW,2.))/(vW*vW*.035));
-            g+=(uColor*(.08+1.05*tail)+vec3(.6,.92,1.)*tail*tail*.3)*l+uColor*halo*tail*.55+mix(uColor,vec3(1.),.8)*q; }
+            g+=(uColor*(.08+1.05*tail)+mix(uColor,vec3(1.),.6)*tail*tail*.3)*l+uColor*halo*tail*.55+mix(uColor,vec3(1.),.8)*q; }
           gl_FragColor=vec4(g*uLevel,halo*.42*uLevel); }`,
     }));
     this.mesh.renderOrder = 12; this.mesh.frustumCulled = false;

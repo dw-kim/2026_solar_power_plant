@@ -62,6 +62,8 @@ function shadeAware(m: THREE.MeshStandardMaterial, worn = false) {
 
 /** 추적기 회전축 높이 (m) */
 const AXIS_H = 1.9;
+/** 선택되지 않은 옆 단지의 불투명도 */
+const FADE = 0.45;
 
 export class SiteView {
   group = new THREE.Group();
@@ -80,6 +82,9 @@ export class SiteView {
   private dataMat: THREE.MeshStandardMaterial;
   private night: THREE.MeshStandardMaterial | undefined;
 
+  /** 옆 단지와 함께 그릴 때는 그림자 받이가 겹쳐 진해지지 않게 한쪽만 켠다 */
+  catcher: THREE.Mesh;
+
   constructor(public layout: Layout, A: Assets) {
     tex ??= { grass: grassTex(), gravel: gravelTex(), road: roadTex(), grid: gridTex() };
     const { plant, yard, blocks, rings } = layout, floating = plant.type === '수상 부유식', g = this.group;
@@ -93,7 +98,7 @@ export class SiteView {
     const gm = (map: THREE.Texture | null, color = '#ffffff', rough = 1) =>
       new THREE.MeshStandardMaterial({ map, color, roughness: rough, depthWrite: false });
     const catcher = new THREE.PlaneGeometry(4200, 4200).rotateX(-Math.PI / 2);
-    ground(catcher, new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false }), -20);
+    this.catcher = ground(catcher, new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false }), -20);
     // 영상 판독 배치는 위성사진의 도로·지면이 그대로 보이게 두고, 개념 배치일 때만 지면을 덮는다
     const shapes = rings.map((r) => new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], p[1]))));
     if (!layout.mapped) ground(flat(new THREE.ShapeGeometry(shapes)), floating ? gm(null, '#1f3a3c', 0.25) : gm(tex.grass), -19);
@@ -164,7 +169,7 @@ export class SiteView {
     for (const x of [-0.47, -0.16, 0.16, 0.47]) for (const z of [-0.47, 0.47]) poles.push({ x: x * yard.w, z: z * yard.d, ry: z > 0 ? Math.PI : 0 });
     add('fence', fence, Y); add('light_pole', poles, Y);
     // 나무: 어레이·설비와 겹치지 않고, 패널 남쪽에서 그늘을 드리우지 않는 자리에만 심는다
-    const r = rng(11), trees: Placement[] = [], bear = (plant.lineBearing * Math.PI) / 180, p0 = yardToWorld(yard, yard.w / 2 + 40, cz);
+    const r = rng(11), trees: Placement[] = [], bear = ((plant.lineBearing ?? 0) * Math.PI) / 180, p0 = yardToWorld(yard, yard.w / 2 + 40, cz);
     const clear = (x: number, z: number) => {
       for (const b of blocks) {
         if (Math.abs(x - b.station[0]) < 17 && Math.abs(z - b.station[1]) < 6) return false;
@@ -182,10 +187,14 @@ export class SiteView {
     this.trees = trees.map((t) => yardToWorld(yard, t.x, t.z));
 
     // ── 송전선
-    const [px0, pz0] = yardToWorld(yard, yard.w / 2 + 40, cz), th = (plant.lineBearing * Math.PI) / 180;
-    const dir: P2 = [Math.sin(th), -Math.cos(th)], ry = Math.atan2(Math.cos(th), Math.sin(th));
+    const real = plant.line?.pts.map((p) => layout.frame.toLocal(...p)), join = plant.line?.join ?? 0, th = ((plant.lineBearing ?? 0) * Math.PI) / 180;
+    const dir: P2 = [Math.sin(th), -Math.cos(th)], [hx, hz] = yardToWorld(yard, X.hv + 12, cz);
+    // 보통은 부지 동쪽 바깥에서 시작하고, 서쪽으로 뻗는 선로는 부지를 되돌아 넘지 않게 개폐 설비에서 곧장 나간다
+    let [px0, pz0] = yardToWorld(yard, yard.w / 2 + 40, cz);
+    if (dir[0] * Math.cos(yard.rot) - dir[1] * Math.sin(yard.rot) < 0) for (let d = 40; d < 400; d += 8) { px0 = hx + dir[0] * d; pz0 = hz + dir[1] * d; if (this.isFree(px0, pz0, 20)) break; }
+    const ry = Math.atan2(Math.cos(th), Math.sin(th));
     // 철탑은 어레이·변압기·변전소를 피해, 계획 위치에서 가장 가까운 빈자리에 세운다
-    const py: Placement[] = [0, 1, 2, 3, 4].map((i) => {
+    const py: Placement[] = real ? real.map(([x, z]) => ({ x, z, ry })) : (plant.lineBearing === null ? [] : [0, 1, 2, 3, 4]).map((i) => {
       const x0 = px0 + dir[0] * i * 230, z0 = pz0 + dir[1] * i * 230;
       for (let d = 0; d <= 160; d += 8) for (let k = 0; k < (d ? 16 : 1); k++) { const x = x0 + Math.cos((k * Math.PI) / 8) * d, z = z0 + Math.sin((k * Math.PI) / 8) * d; if (this.isFree(x, z, 5.5)) return { x, z, ry }; }
       return { x: x0, z: z0, ry };
@@ -199,11 +208,12 @@ export class SiteView {
     const wires: { pts: THREE.Vector3[]; phase: number }[] = [];
     const arm = (p: Placement, h: number, off: number) => new THREE.Vector3(p.x - dir[1] * off, h, p.z + dir[0] * off);
     const arms = [[25.2, 6.4], [30.7, 5.6], [36.2, 4.8]];
-    const [hx, hz] = yardToWorld(yard, X.hv + 12, cz);
-    arms.forEach(([h, o], k) => [-1, 1].forEach((s) => {
+    const span = (i: number) => Math.min(14, Math.max(1.5, (Math.hypot(py[i + 1].x - py[i].x, py[i + 1].z - py[i].z) / 230) * 7)); // 경간이 길수록 더 처진다
+    if (py.length) arms.forEach(([h, o], k) => [-1, 1].forEach((s) => {
       const pts: THREE.Vector3[] = []; wires.push({ pts, phase: k / 3 }); // 위·가운데·아래 완금 = 3상, 좌우 = 2회선
-      sag(new THREE.Vector3(hx, 7.6, hz + (k - 1) * 3), arm(py[0], h, o * s), 1.5, pts);
-      for (let i = 0; i < 4; i++) sag(arm(py[i], h, o * s), arm(py[i + 1], h, o * s), 7, pts);
+      sag(new THREE.Vector3(hx, 7.6, hz + (k - 1) * 3), arm(py[join], h, o * s), 1.5, pts);
+      const main: THREE.Vector3[] = join ? [] : pts; if (join) wires.push({ pts: main, phase: k / 3 }); // 중간 철탑에 붙으면 본선은 따로 그린다
+      for (let i = 0; i < py.length - 1; i++) sag(arm(py[i], h, o * s), arm(py[i + 1], h, o * s), real ? span(i) : 7, main);
     }));
     const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
     g.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: '#4d5459' })));
@@ -248,7 +258,7 @@ export class SiteView {
     }
     this.power = new Flow(paths, FLOW.power, { wave: true });
     this.tail = new Flow([[W(X.inc, cz), W(X.bus, cz), W(X.sw, cz), W(X.tr1, cz), W(X.tr2, cz), W(X.hv, cz), W(X.hv + 12, cz)]], FLOW.power, { wave: true, scale: 0.8 });
-    this.wires = new WireFlow(wires, FLOW.power);
+    this.wires = new WireFlow(wires, FLOW.line);
     const off = (p: P2[]): P2[] => p.map(([x, z]) => [x + 3.2, z + 2.6]).reverse() as P2[];
     this.scada = new Flow([...paths.map(off), [W(ctl.x, ctl.z), W(L - 8, ctl.z)], [W(ctl.x, ctl.z), W(ctl.x + 20, ctl.z), W(ctl.x + 20, cz + 5), W(X.tr2, cz + 5)]], FLOW.data, { look: 'data' });
     g.add(this.power.mesh, this.tail.mesh, this.wires.mesh, this.scada.mesh);
@@ -265,7 +275,7 @@ export class SiteView {
     tag('주변압기 22.9/154 kV', X.tr1, cz, 9, 2, 16, 30, 'main_transformer'); tag('고압 개폐·보호·계량', X.hv, cz, 12, 2, 16, 30, 'hv_switchgear');
     tag('관제동 (SCADA)', ctl.x, ctl.z, 9, 2, 16, 30, 'control_room'); tag('기상관측장비', wst.x, wst.z, 8, 4, 16.6);
     if (plant.essMWh) { tag('BESS 컨테이너', cont[17].x, cont[17].z, 6, 2, 16, 30, 'bess_container', 17); tag('MV 스키드', skids[6].x, skids[6].z, 5, 3, 16.6, 30, 'mv_skid', 6); }
-    this.tags.push({ text: '송전선로 154 kV', x: py[0].x, z: py[0].z, y: 48, pri: 2, min: 15, max: 30 });
+    if (py.length) this.tags.push({ text: plant.line?.label ?? '송전선로 154 kV', x: py[join].x, z: py[join].z, y: 48, pri: 2, min: 15, max: 30 });
     const glass = A.control_room.find((p) => p.mat.name === 'ST_glass'); this.night = glass?.mat;
     g.traverse((o) => { o.matrixAutoUpdate = false; o.updateMatrix(); });
     g.updateMatrixWorld(true);
@@ -293,12 +303,31 @@ export class SiteView {
     return true;
   }
 
+  /** 선택되지 않은 옆 단지는 반투명하게 그린다. 재질은 단지끼리 함께 쓰므로 복제본으로 바꿔 끼운다 */
+  private dim = false; private faded = new Map<THREE.Material, THREE.Material>(); private solid = new Map<THREE.Mesh, { mat: THREE.Material; cast: boolean }>();
+  private look(m: THREE.Material) {
+    if (!this.dim) return m;
+    let f = this.faded.get(m);
+    if (!f) { f = m.clone(); f.onBeforeCompile = m.onBeforeCompile; f.customProgramCacheKey = m.customProgramCacheKey; f.transparent = true; f.opacity = m.opacity * FADE; this.faded.set(m, f); }
+    return f;
+  }
+  fade(on: boolean) {
+    if (on === this.dim) return;
+    this.dim = on;
+    this.group.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o === this.catcher || o.material instanceof THREE.ShaderMaterial) return;
+      if (!this.solid.has(o)) this.solid.set(o, { mat: o.material, cast: o.castShadow });
+      const s = this.solid.get(o)!; o.material = this.look(s.mat); o.castShadow = s.cast && !on;
+    });
+  }
+
   /** 어레이 색: 실사 또는 데이터 색상 */
   paint(mode: Mode, color: (b: Block, i: number, out: THREE.Color) => void) {
     const c = new THREE.Color();
     this.pv.forEach((m, k) => {
       const b = this.layout.blocks[k];
-      m.material = mode === 'real' ? this.realMat : this.dataMat;
+      const mat = mode === 'real' ? this.realMat : this.dataMat, s = this.solid.get(m); if (s) s.mat = mat;
+      m.material = this.look(mat);
       for (let i = 0; i < m.count; i++) { if (mode === 'real') c.setRGB(1, 1, 1); else color(b, i, c); m.instanceColor!.setXYZ(i, c.r, c.g, c.b); }
       m.instanceColor!.needsUpdate = true;
     });

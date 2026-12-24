@@ -48,7 +48,7 @@ export async function loadWeather(plants: Site[], regions: Site[]) {
   wxVersion++;
 }
 
-const T_CLIM = [2, 3.5, 7.5, 13, 18, 21.5, 25.5, 26.5, 22, 16.5, 10, 4]; // 전남 월평균 기온 근사(℃)
+const T_CLIM = [2, 3.5, 7.5, 13, 18, 21.5, 25.5, 26.5, 22, 16.5, 10, 4]; // 전남·전북 월평균 기온 근사(℃)
 
 export function weatherAt(site: Site, ms: number): Wx {
   const s = store.get(site.key);

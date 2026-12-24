@@ -4,6 +4,7 @@ import type { CustomLayerInterface, CustomRenderMethodInput, Map as MlMap } from
 import type { Block, Layout } from '../layout';
 import type { Sun } from '../sun';
 import { loadAssets, type Assets } from './assets';
+import { Flash } from './flash';
 import { shadeK, SiteView } from './site';
 import { Sky } from './sky';
 
@@ -16,7 +17,9 @@ const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math
 export class SolarLayer implements CustomLayerInterface {
   id = 'solar-3d'; type = 'custom' as const; renderingMode = '3d' as const;
   view: SiteView | null = null;
-  dist = 1000;
+  /** 지금 단지와 함께 그리는 옆 단지 */ beside: SiteView[] = [];
+  /** 옆 단지를 찾는 함수 */ neighbors: (l: Layout) => Layout[] = () => [];
+  dist = 1000; flash = new Flash();
   flow = { on: true, gen: 0, ess: 0, grid: 0 };
   onSite: () => void = () => {};
   private map!: MlMap; private renderer!: THREE.WebGLRenderer; private assets?: Assets;
@@ -33,7 +36,7 @@ export class SolarLayer implements CustomLayerInterface {
     const box = new THREE.EdgesGeometry(new THREE.BoxGeometry(24, 1.9, 4.3).translate(0, 1.55, 0));
     const mk = (c: string) => { const l = new THREE.LineSegments(box, new THREE.LineBasicMaterial({ color: c, depthTest: false, toneMapped: false })); l.visible = false; l.renderOrder = 20; return l; };
     this.pick = mk('#ffc94d'); this.hover = mk('#ffffff');
-    this.scene.add(this.light, this.light.target, this.hemi, this.pick, this.hover);
+    this.scene.add(this.light, this.light.target, this.hemi, this.pick, this.hover, this.flash.group);
   }
 
   onAdd(map: MlMap, gl: WebGLRenderingContext | WebGL2RenderingContext) {
@@ -49,11 +52,18 @@ export class SolarLayer implements CustomLayerInterface {
   setSite(l: Layout | null) { if (this.want?.plant.id !== l?.plant.id) { this.want = l; this.ensure(); } }
   private ensure() {
     if (!this.assets || !this.want) return;
-    const id = this.want.plant.id;
-    let v = this.views.get(id);
-    if (!v) { v = new SiteView(this.want, this.assets); this.views.set(id, v); this.scene.add(v.group); }
-    this.views.forEach((o) => (o.group.visible = o === v));
-    this.view = v; v.track(this.angle); this.shadowKey = ''; this.select(null); this.onSite();
+    const A = this.assets, get = (l: Layout) => {
+      let o = this.views.get(l.plant.id);
+      if (!o) { o = new SiteView(l, A); this.views.set(l.plant.id, o); this.scene.add(o.group); }
+      return o;
+    };
+    const v = get(this.want), f = this.want.frame; this.beside = this.neighbors(this.want).map(get);
+    this.views.forEach((o) => {
+      o.group.visible = o === v || this.beside.includes(o); if (!o.group.visible) return;
+      // 좌표 원점은 지금 단지이므로 옆 단지는 떨어진 만큼 옮겨 놓는다
+      const [x, z] = f.toLocal(o.layout.frame.lon, o.layout.frame.lat); o.group.position.set(x, 0, z); o.group.updateMatrix(); o.group.updateMatrixWorld(true); o.catcher.visible = o === v; o.fade(o !== v);
+    });
+    this.view = v; for (const o of [v, ...this.beside]) o.track(this.angle); this.shadowKey = ''; this.select(null); this.onSite();
     this.map.triggerRepaint();
   }
 
@@ -71,7 +81,7 @@ export class SolarLayer implements CustomLayerInterface {
     this.hemi.color.set('#bcd3ee').lerp(DUSK, warm * day); this.hemi.intensity = 0.55 * (1 - day) + 0.1 + 0.75 * day * (1.35 - 0.5 * this.beam);
     this.scene.environmentIntensity = 0.75;
     shadeK.value = smooth(0.2, 4, alt) * Math.min(1, this.beam + 0.25);
-    this.view?.setNight(1 - smooth(-4, 4, alt));
+    for (const o of [this.view, ...this.beside]) o?.setNight(1 - smooth(-4, 4, alt));
     this.sky.set(d, alt, this.cloud);
     if (Math.abs(alt - this.envAlt) > (alt < 12 ? 0.4 : 1.2) || !this.envRT) {
       this.envAlt = alt;
@@ -112,15 +122,20 @@ export class SolarLayer implements CustomLayerInterface {
     cam.projectionMatrix.multiplyMatrices(this.vp, cam.matrixWorld);
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
 
-    const near = this.dist < 900; v.structs.forEach((s) => (s.visible = near));
-    const T = (performance.now() - this.t0) / 1000, F = this.flow, on = F.on ? 1 : 0;
-    v.power.update(T, this.dist, on * Math.min(1, F.gen * 6), 1);
-    v.tail.update(T, this.dist, on * Math.min(1, F.grid * 6), 1);
-    v.wires.update(T, on * Math.min(1, F.grid * 6));
-    v.scada.update(T, this.dist, on * (this.dist < 1500 ? 0.75 : 0), 1);
-    v.ess?.update(T, this.dist, on * Math.min(1, Math.abs(F.ess) * 6), F.ess >= 0 ? 1 : -1);
-    v.dc?.update(T, this.dist, on * Math.min(1, Math.abs(F.ess) * 6), F.ess >= 0 ? 1 : -1);
+    const near = this.dist < 900, shown = [v, ...this.beside];
+    const T = (performance.now() - this.t0) / 1000, F = this.flow;
+    for (const v of shown) {
+      const on = F.on && v === this.view ? 1 : 0; // 계통 흐름은 선택된 단지에만 그린다
+      v.structs.forEach((s) => (s.visible = near));
+      v.power.update(T, this.dist, on * Math.min(1, F.gen * 6), 1);
+      v.tail.update(T, this.dist, on * Math.min(1, F.grid * 6), 1);
+      v.wires.update(T, on * Math.min(1, F.grid * 6));
+      v.scada.update(T, this.dist, on * (this.dist < 1500 ? 0.75 : 0), 1);
+      v.ess?.update(T, this.dist, on * Math.min(1, Math.abs(F.ess) * 6), F.ess >= 0 ? 1 : -1);
+      v.dc?.update(T, this.dist, on * Math.min(1, Math.abs(F.ess) * 6), F.ess >= 0 ? 1 : -1);
+    }
 
+    const flashing = this.flash.update(v, this.still);
     const r = this.renderer, cv = map.getCanvas();
     r.resetState(); r.setRenderTarget(null);
     // MapLibre는 3D 레이어에 축소된 depthRange를 남긴다. 그대로 두면 섀도맵 깊이가 어긋나 패널이 스스로를 가린다
@@ -132,7 +147,7 @@ export class SolarLayer implements CustomLayerInterface {
     this.fitShadow(sun, cx, cz, fwd.multiplyScalar(Math.sin(p)));
     r.render(this.scene, cam);
     r.resetState();
-    if (F.on && !this.still && !this.paused) map.triggerRepaint();
+    if ((flashing || (F.on && !this.still)) && !this.paused) map.triggerRepaint();
   }
 
   /** 내부 뷰어가 열려 있는 동안 지도 쪽 애니메이션을 멈춘다 */
@@ -144,17 +159,19 @@ export class SolarLayer implements CustomLayerInterface {
     const c = this.map.getCanvas();
     return [((e[0] * x + e[4] * y + e[8] * z + e[12]) / w * 0.5 + 0.5) * c.clientWidth, (0.5 - (e[1] * x + e[5] * y + e[9] * z + e[13]) / w * 0.5) * c.clientHeight];
   }
-  hit(px: number, py: number): { block: Block; table: number; eq?: string; i?: number; n?: number } | null {
+  hit(px: number, py: number): { layout: Layout; block: Block; table: number; eq?: string; i?: number; n?: number } | null {
     if (!this.view || this.map.getZoom() < MIN_ZOOM) return null;
     const c = this.map.getCanvas(), rc = new THREE.Raycaster();
     rc.setFromCamera(new THREE.Vector2((px / c.clientWidth) * 2 - 1, 1 - (py / c.clientHeight) * 2), this.cam);
-    const h = rc.intersectObjects(this.view.pv, false)[0], bl = this.view.layout.blocks;
-    const e = this.map.getZoom() >= 16.3 ? rc.intersectObjects(this.view.equip, false)[0] : undefined;
+    const shown = [this.view, ...this.beside], h = rc.intersectObjects(shown.flatMap((v) => v.pv), false)[0];
+    const e = this.map.getZoom() >= 16.3 ? rc.intersectObjects(shown.flatMap((v) => v.equip), false)[0] : undefined;
+    const layout = shown.find((v) => { const o = (e && (!h || e.distance < h.distance) ? e : h)?.object as THREE.InstancedMesh; return v.pv.includes(o) || v.equip.includes(o); })?.layout; if (!layout) return null;
+    const bl = layout.blocks;
     if (e && (!h || e.distance < h.distance)) {
       const eq = e.object.userData.eq as string, i = e.instanceId!, per = bl[0].invs.length;
-      return { block: bl[eq === 'unit_transformer' ? i : eq === 'string_inverter' ? Math.floor(i / per) : 0], table: -1, eq, n: (e.object.userData.base as number) + i, i: eq === 'string_inverter' ? i % per : 0 };
+      return { layout, block: bl[eq === 'unit_transformer' ? i : eq === 'string_inverter' ? Math.floor(i / per) : 0], table: -1, eq, n: (e.object.userData.base as number) + i, i: eq === 'string_inverter' ? i % per : 0 };
     }
-    return h ? { block: this.view.layout.blocks[h.object.userData.block], table: h.instanceId! } : null;
+    return h ? { layout, block: bl[h.object.userData.block], table: h.instanceId! } : null;
   }
   private mark(l: THREE.LineSegments, s: { block: Block; table: number } | null) {
     l.visible = !!s; if (s) { const [x, z, sx, ry, sz, sy] = s.block.tables[s.table], tr = this.view?.layout.tracker; l.position.set(x, tr ? 0.35 : 0, z); l.scale.set(sx, sy, tr ? 0.7 : sz); l.rotation.y = ry; }

@@ -21,9 +21,11 @@ import { loadWeather, weatherAt, wxVersion, type Site } from './weather';
 setWorkerUrl(workerUrl);
 const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!;
 const layouts = PLANTS.map((p, i) => buildLayout(p, 100 + i));
+/** 전남·전북 전체가 보이는 화면 */
+const home = (): { center: [number, number]; zoom: number } => (innerWidth < 760 ? { center: [126.9, 34.5], zoom: 6.6 } : { center: [127.5, 35.05], zoom: 7.3 });
 const byId = (id: string) => layouts.find((l) => l.plant.id === id)!;
 const LV_ZOOM = [10.3, 13.6, 16, 18]; // 단계 경계
-const LV_GO = [8.35, 12.4, 14.75, 17.2, 19.2];
+const LV_GO = [0, 12.4, 14.75, 17.2, 19.2];
 const levelOf = (z: number) => LV_ZOOM.filter((k) => z >= k).length;
 
 let cur: Layout = layouts[0], block: Block = cur.blocks[0], sel: Sel | null = null, mode: Mode = 'real', level = 0;
@@ -32,14 +34,14 @@ let regions: Site[] = [], jn: FeatureCollection<Polygon | MultiPolygon> | null =
 
 // ── 지도
 const map = new MlMap({
-  container: 'map', center: [126.72, 34.72], zoom: 8.35, minZoom: 6.5, maxZoom: 21, maxPitch: 85, attributionControl: false,
+  container: 'map', ...home(), minZoom: 6.3, maxZoom: 22, maxPitch: 85, attributionControl: false,
   canvasContextAttributes: { antialias: true }, hash: 'v',
   style: {
     version: 8, glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
     sources: {
       sat: { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 18, attribution: '위성영상 © Esri, Maxar, Earthstar Geographics' },
       dem: { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 12, encoding: 'terrarium' },
-      osm: { type: 'geojson', data: '/data/osm-solar.geojson', attribution: '태양광 부지 © OpenStreetMap contributors' },
+      osm: { type: 'geojson', data: '/data/osm-solar.geojson', attribution: '태양광 부지·송전선로 © OpenStreetMap contributors' },
       osmpt: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       jn: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, attribution: '기상 Open-Meteo' },
       site: { type: 'geojson', data: { type: 'FeatureCollection', features: layouts.map((l) => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: l.plant.rings.map((r) => [[...r, r[0]]]) } })) } },
@@ -58,6 +60,7 @@ const map = new MlMap({
   },
 });
 const solar = new SolarLayer();
+solar.neighbors = (l) => layouts.filter((o) => o !== l && Math.hypot(...l.frame.toLocal(o.frame.lon, o.frame.lat)) < 5000);
 map.addControl(new AttributionControl({ compact: true }), 'bottom-left');
 map.addControl(new ScaleControl({ maxWidth: 90 }), 'bottom-left');
 map.addControl(new NavigationControl({ visualizePitch: true }), 'top-left');
@@ -65,12 +68,12 @@ if (import.meta.env.DEV) Object.assign(window, { __app: { map, solar, get interi
 
 // ── 이동
 function goLevel(i: number, l = cur) {
-  if (i === 0) return map.flyTo({ center: [126.72, 34.72], zoom: innerWidth < 760 ? 7.4 : 8.35, pitch: 0, bearing: 0, duration: 1400 });
+  if (i === 0) return map.flyTo({ ...home(), pitch: 0, bearing: 0, duration: 1400 });
   setCur(l);
   const off: [number, number] = innerWidth > 900 ? [-170, 0] : [0, -120];
   const at = (t: Table): P2 => [t[0], t[1]], b = sel?.block ?? block, c = i < 3 ? [l.frame.lon, l.frame.lat] as [number, number]
     : i === 3 ? l.frame.toLngLat([b.station[0], b.station[1] + 14]) : l.frame.toLngLat(at(sel ? sel.block.tables[sel.table] : b.tables[Math.min(8, b.tables.length - 1)]));
-  map.flyTo({ center: c, zoom: LV_GO[i], pitch: [0, 25, 58, 64, 66][i], bearing: [0, 0, -18, -28, -32][i], offset: off, duration: 1400 });
+  map.flyTo({ center: c, zoom: i === 2 && solar.neighbors(l).length ? 14.3 : LV_GO[i], pitch: [0, 25, 58, 64, 66][i], bearing: [0, 0, -18, -28, -32][i], offset: off, duration: 1400 });
 }
 function setCur(l: Layout) { if (l !== cur) { cur = l; block = l.blocks[0]; sel = null; solar.select(null); } }
 function goYard() { const y = cur.yard; map.flyTo({ center: cur.frame.toLngLat([y.x, y.z]), zoom: 17.75, pitch: 60, bearing: (-y.rot * 180) / Math.PI - 14, offset: innerWidth > 900 ? [-170, 40] : [0, -100], duration: 1200 }); }
@@ -95,9 +98,12 @@ interior.onPick = (u) => {
   if (!inBlock(u)) return;
   block = cur.blocks[u.b]; sel = u.eq === 'pv_module' ? { block, table: u.i } : null; solar.select(sel); refresh();
 };
+/** 지도에서 보기의 확대 단계. 작은 설비일수록 더 당긴다 */
+const EQ_ZOOM: Record<EqId, number> = { string_inverter: 22, unit_transformer: 21.2, mv_skid: 20.8, main_transformer: 20.6, switchboard: 20.6, bess_container: 20.6, pv_module: 20.4, control_room: 20, hv_switchgear: 19.8 };
 interior.onLocate = (u) => {
+  solar.flash.start(cur, u);
   const b = cur.blocks[u.b], t = b.tables[u.i], p: P2 = u.eq === 'pv_module' ? [t[0], t[1]] : u.eq === 'string_inverter' ? [b.invs[u.k].x, b.invs[u.k].z] : u.eq === 'unit_transformer' ? b.station : solar.view?.units[u.eq]?.[u.n] ?? [cur.yard.x, cur.yard.z];
-  map.flyTo({ center: cur.frame.toLngLat(p), zoom: u.eq === 'string_inverter' ? 20.3 : inBlock(u) ? 19.4 : 18.8, pitch: 58, bearing: -25, offset: innerWidth > 900 ? [-170, 0] : [0, -120], duration: 1100 });
+  map.flyTo({ center: cur.frame.toLngLat(p), zoom: EQ_ZOOM[u.eq], pitch: 58, bearing: -25, offset: innerWidth > 900 ? [-170, 0] : [0, -120], duration: 2800 });
 };
 
 // ── 도구: 표시 방식
@@ -117,9 +123,11 @@ const lerp = (r: string[], f: number, out = new Color()) => { const x = Math.min
 const legendBar = (t: string, r: string[], a: string, b: string) => `<p>${t}</p><i style="background:linear-gradient(90deg,${r.join()})"></i><span>${a}</span><span>${b}</span>`;
 
 // ── 발전소 마커
-const markers = layouts.map((l) => {
+const markers = layouts.map((l, i) => {
+  // 바로 옆 단지와 이름표가 겹치면 한쪽을 아래로 내린다
+  const below = layouts.slice(0, i).some((o) => { const [x, z] = l.frame.toLocal(o.frame.lon, o.frame.lat); return Math.abs(x) < 35000 && Math.abs(z) < 10000; });
   const el = document.createElement('button'); el.className = 'pin'; el.onclick = () => goLevel(level === 0 ? 1 : 2, l);
-  return { l, el, m: new Marker({ element: el, anchor: 'bottom' }).setLngLat([l.frame.lon, l.frame.lat]).addTo(map) };
+  return { l, el, m: new Marker({ element: el, anchor: below ? 'top' : 'bottom' }).setLngLat([l.frame.lon, l.frame.lat]).addTo(map) };
 });
 
 // ── 3D 이름표 (겹치면 우선순위가 낮은 것을 숨김)
@@ -137,6 +145,7 @@ function buildTags() {
     mk('eq', { x: b.station[0], y: 4.6, z: b.station[1], pri: 3, min: 16, max: 30, html: () => `${b.name} 유닛 변압기 <b>${fmt(blockMW(v.layout, b, st()) * 1000, 0)} kW</b>` }, () => (map.getZoom() >= 17 ? openEq('unit_transformer', b) : go()));
     for (let k = 0; k < INV_PER_BLOCK; k++) { const p = b.invs[k], bad = b.faultInv === k; mk('inv', { x: p.x, y: 2.9, z: p.z, pri: bad ? 2 : 7, min: bad ? 16.6 : 17.6, max: 30, html: () => `${bad ? badge(b.fault) : 'INV-' + (k + 1)} <b>${fmt(dcac(st(), v.layout, b, k).ac, 0)}</b> kW` }, () => openEq('string_inverter', b, k)); }
   }
+  for (const { layout: l } of solar.beside) { const [x, z] = v.layout.frame.toLocal(l.frame.lon, l.frame.lat); mk('eq', { x, y: 20, z, pri: 0, min: 13.2, max: 16, html: () => l.plant.name }, () => goLevel(2, l)); }
   tagKey = '';
 }
 let tagKey = '';
@@ -195,6 +204,7 @@ function refresh() {
   if (solar.view && solar.view.layout === cur && qk !== paintKey) {
     paintKey = qk;
     solar.view.paint(mode, (b, i, out) => (mode === 'output' ? lerp(RAMP.output, s.unit * b.factor, out).multiplyScalar(0.5) : lerp(RAMP.temp, (s.tcell + tempNoise(b, i) + 10) / 75, out).multiplyScalar(0.5)));
+    for (const v of solar.beside) { const s = stateAt(v.layout, t); v.paint(mode, (b, i, out) => (mode === 'output' ? lerp(RAMP.output, s.unit * b.factor, out).multiplyScalar(0.5) : lerp(RAMP.temp, (s.tcell + tempNoise(b, i) + 10) / 75, out).multiplyScalar(0.5))); }
     map.triggerRepaint();
   }
   const mk = [Math.floor(min / 5), wxVersion].join();
@@ -205,7 +215,7 @@ function refresh() {
       jn.features.forEach((f, i) => { f.properties!.c = '#' + lerp(RAMP.ghi, weatherAt(regions[i], t).ghi / 900).getHexString(); });
       map.getSource<GeoJSONSource>('jn')!.setData(jn); map.setPaintProperty('jn-fill', 'fill-color', ['get', 'c']);
     }
-    const alt = sunPosition(t, 34.8, 126.7).alt, k = Math.min(1, Math.max(0, (alt + 6) / 14));
+    const alt = sunPosition(t, 35.1, 126.9).alt, k = Math.min(1, Math.max(0, (alt + 6) / 14));
     if (map.getLayer('sat')) {
       map.setPaintProperty('sat', 'raster-brightness-max', 0.3 + 0.65 * k); map.setPaintProperty('sat', 'raster-saturation', -0.35 + 0.25 * k);
       const mix = (a: string, b: string) => '#' + new Color(a).lerp(new Color(b), k).getHexString();
@@ -216,14 +226,18 @@ function refresh() {
   $('#tools').classList.toggle('low', !three);
   $('#legend').innerHTML = !three ? (level === 0 ? legendBar('수평면 일사량 (W/m²)', RAMP.ghi, '0', '900') : '')
     : mode === 'output' ? legendBar('정격 대비 출력', RAMP.output, '0 %', '100 %') : mode === 'temp' ? legendBar('모듈 온도', RAMP.temp, '-10 °C', '65 °C')
-      : solar.flow.on ? `<p class="lines"><i class="pw"></i>전력 흐름<i class="dash"></i>SCADA 통신${cur.plant.essMWh ? '<i class="dc"></i>ESS 직류' : ''}</p>` : '';
+      : solar.flow.on ? `<p class="lines"><i class="pw"></i>전력 흐름${cur.plant.lineBearing === null ? '' : '<i class="tl"></i>송전선로'}<i class="dash"></i>SCADA 통신${cur.plant.essMWh ? '<i class="dc"></i>ESS 직류' : ''}</p>` : '';
 }
 
 // ── 지도 이벤트
 function onMove(ev?: { type: string; originalEvent?: unknown }) {
   const z = map.getZoom(), c = map.getCenter(), lv = levelOf(z);
   if (z >= 9.8) {
-    const near = layouts.reduce((a, l) => (Math.hypot((l.frame.lon - c.lng) * 0.82, l.frame.lat - c.lat) < Math.hypot((a.frame.lon - c.lng) * 0.82, a.frame.lat - c.lat) ? l : a));
+    // 이동할 때 패널을 피해 비켜 놓은 만큼 보정한 중심. 새만금 1·3호처럼 붙어 있는 단지를 바르게 고른다
+    const q = map.getCanvas(), c = map.unproject(innerWidth > 900 ? [q.clientWidth / 2 - 170, q.clientHeight / 2] : [q.clientWidth / 2, q.clientHeight / 2 - 120]);
+    // 단지의 중심점이 아니라 블록·변전소까지의 거리로 비교하고, 경계에서 왔다 갔다 하지 않게 150m 여유를 둔다
+    const far = (l: Layout) => { const [x, y] = l.frame.toLocal(c.lng, c.lat); return Math.min(...[...l.blocks, l.yard].map((b) => Math.hypot(Math.max(0, Math.abs(b.x - x) - b.w / 2), Math.max(0, Math.abs(b.z - y) - b.d / 2)))); };
+    const near = layouts.reduce((a, l) => { const d = far(l); return d < a.d ? { l, d } : a; }, { l: cur, d: far(cur) - 150 }).l;
     if (near !== cur && (!ev || ev.type === "moveend" || ev.originalEvent)) setCur(near);
   }
   if (z > 12) solar.setSite(cur);
@@ -257,7 +271,11 @@ map.getCanvasContainer().addEventListener('wheel', onWheel, { passive: false, ca
 $('#tags').addEventListener('wheel', onWheel, { passive: false });
 map.on('render', placeTags);
 map.on('click', (e) => {
-  const h = solar.hit(e.point.x, e.point.y); if (!h) return;
+  const h = solar.hit(e.point.x, e.point.y), p = e.lngLat;
+  // 옆 단지는 설비 사이 빈 곳을 눌러도 그 단지로 바꾼다
+  const other = h ? (h.layout !== cur ? h.layout : null) : solar.beside.map((v) => v.layout).find((l) => { const [x, z] = l.frame.toLocal(p.lng, p.lat); return l.blocks.some((b) => Math.abs(b.x - x) < b.w / 2 + 8 && Math.abs(b.z - z) < b.d / 2 + 8); });
+  if (other) return goLevel(2, other);
+  if (!h) return;
   if (h.eq) return openEq(h.eq as EqId, ['string_inverter', 'unit_transformer'].includes(h.eq) ? h.block : block, h.i, h.eq === 'string_inverter' || h.eq === 'unit_transformer' ? 0 : h.n);
   const near = map.getZoom() >= 18;
   sel = h; block = h.block; solar.select(h);
@@ -265,11 +283,11 @@ map.on('click', (e) => {
   refresh(); openEq('pv_module');
 });
 let hov = 0;
-map.on('mousemove', (e) => { if (map.getZoom() < 16.5 || hov) return; hov = requestAnimationFrame(() => { hov = 0; const h = solar.hit(e.point.x, e.point.y); solar.hoverAt(h?.eq ? null : h); map.getCanvas().style.cursor = h ? 'pointer' : ''; map.getCanvas().title = h?.eq ? `${EQ[h.eq as EqId].name} 내부 보기` : ''; }); });
+map.on('mousemove', (e) => { if (map.getZoom() < 16.5 || hov) return; hov = requestAnimationFrame(() => { hov = 0; const h = solar.hit(e.point.x, e.point.y); solar.hoverAt(!h || h.eq || h.layout !== cur ? null : h); map.getCanvas().style.cursor = h ? 'pointer' : ''; map.getCanvas().title = h?.eq ? `${EQ[h.eq as EqId].name} 내부 보기` : ''; }); });
 solar.onSite = () => { paintKey = ''; buildTags(); refresh(); };
 
 const loadOsm = async () => {
-  const [a, b] = await Promise.all(['/data/osm-solar.geojson', '/data/jeonnam.geojson'].map((u) => fetch(u).then((r) => r.json())));
+  const [a, b] = await Promise.all(['/data/osm-solar.geojson', '/data/regions.geojson'].map((u) => fetch(u).then((r) => r.json())));
   osm.n = a.features.length; osm.km2 = a.features.reduce((s: number, f: any) => s + f.properties.a, 0) / 1e6;
   const center = (g: any) => { const p = (g.type === 'Polygon' ? g.coordinates[0] : g.coordinates.reduce((m: any, q: any) => (q[0].length > m[0].length ? q : m))[0]) as number[][]; return [0, 1].map((k) => p.reduce((s, q) => s + q[k], 0) / p.length); };
   const pts = { type: 'FeatureCollection', features: a.features.map((f: any) => ({ type: 'Feature', properties: f.properties, geometry: { type: 'Point', coordinates: center(f.geometry) } })) };
